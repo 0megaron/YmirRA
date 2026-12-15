@@ -37,6 +37,7 @@ option(Ymir_ENABLE_DEVLOG "Enable development logs" ${Ymir_DEV_BUILD})
 option(Ymir_ENABLE_DEV_ASSERTIONS "Enable development-time assertions" OFF)
 option(Ymir_ENABLE_IMGUI_DEMO "Enable ImGui demo window" ON)
 option(Ymir_ENABLE_UPDATE_CHECKS "Enable update checks" ON)
+option(Ymir_ENABLE_RETROACHIEVEMENTS "Enable RetroAchievements support (ymir-sdl3 only)" ON)
 cmake_dependent_option(Ymir_LIBRARY_ONLY "Compile ymir-core only" OFF is_top_level ON)
 
 ## Version and build info
@@ -78,6 +79,7 @@ endif ()
 message(STATUS "Ymir: Devlog ${Ymir_ENABLE_DEVLOG}")
 message(STATUS "Ymir: Extra inlining ${Ymir_EXTRA_INLINING}")
 message(STATUS "Ymir: Update checks ${Ymir_ENABLE_UPDATE_CHECKS}")
+message(STATUS "Ymir: RetroAchievements ${Ymir_ENABLE_RETROACHIEVEMENTS}")
 
 message(STATUS "Ymir: Feature flags:")
 #message(STATUS "- [Name]: ${Ymir_FF_[NAME]}")

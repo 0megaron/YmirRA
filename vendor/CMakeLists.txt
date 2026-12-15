@@ -101,6 +101,14 @@ if (NOT Ymir_LIBRARY_ONLY)
     message(STATUS "==> discord-rpc")
     find_package(nlohmann_json CONFIG REQUIRED)
     add_subdirectory(discord-rpc EXCLUDE_FROM_ALL)
+
+    # rcheevos - https://github.com/RetroAchievements/rcheevos
+    # - RetroAchievements integration library, pinned to tag v12.5.0
+    # - Has no CMake support upstream, so it is built from a custom CMakeLists.txt
+    if (Ymir_ENABLE_RETROACHIEVEMENTS)
+        message(STATUS "==> rcheevos")
+        add_subdirectory(rcheevos EXCLUDE_FROM_ALL)
+    endif ()
 endif ()
 
 # Place vendored library projects under a Vendored folder in Visual Studio solutions
@@ -112,6 +120,9 @@ if (MSVC)
         set_target_properties(imgui PROPERTIES FOLDER Vendored)
         set_target_properties(lz4 PROPERTIES FOLDER Vendored)
         set_target_properties(discord-rpc PROPERTIES FOLDER Vendored)
+        if (Ymir_ENABLE_RETROACHIEVEMENTS)
+            set_target_properties(rcheevos PROPERTIES FOLDER Vendored)
+        endif ()
     endif ()
 endif ()
 

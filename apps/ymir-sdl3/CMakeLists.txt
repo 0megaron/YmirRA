@@ -563,6 +563,9 @@ target_link_libraries(ymir-sdl3 PRIVATE
     stb::stb
     dr_libs::dr_libs
 )
+if (Ymir_ENABLE_RETROACHIEVEMENTS)
+    target_link_libraries(ymir-sdl3 PRIVATE rcheevos::rcheevos)
+endif ()
 if (WIN32)
     target_link_libraries(ymir-sdl3 PRIVATE
         Dwmapi
@@ -643,6 +646,7 @@ endif()
 ## Define additional macros
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ENABLE_IMGUI_DEMO=$<BOOL:${Ymir_ENABLE_IMGUI_DEMO}>)
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ENABLE_UPDATE_CHECKS=$<BOOL:${Ymir_ENABLE_UPDATE_CHECKS}>)
+target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ENABLE_RETROACHIEVEMENTS=$<BOOL:${Ymir_ENABLE_RETROACHIEVEMENTS}>)
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_ORGANIZATION_NAME="StrikerX3")
 target_compile_definitions(ymir-sdl3 PUBLIC Ymir_APP_NAME="${PROJECT_NAME}")
 if (Ymir_FF_ENABLE_UNIMPL_GFX_BACKENDS)
