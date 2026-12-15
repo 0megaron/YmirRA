@@ -89,6 +89,8 @@ add_executable(ymir-sdl3
     src/app/services/input_service.hpp
     src/app/services/persistence_service.cpp
     src/app/services/persistence_service.hpp
+    src/app/services/retroachievements_service.cpp
+    src/app/services/retroachievements_service.hpp
     src/app/services/window_manager_service.cpp
     src/app/services/window_manager_service.hpp
 
@@ -256,6 +258,8 @@ add_executable(ymir-sdl3
     src/app/ui/views/settings/ipl_settings_view.hpp
     src/app/ui/views/settings/mission_stick_config_view.cpp
     src/app/ui/views/settings/mission_stick_config_view.hpp
+    src/app/ui/views/settings/retroachievements_settings_view.cpp
+    src/app/ui/views/settings/retroachievements_settings_view.hpp
     src/app/ui/views/settings/settings_view_base.cpp
     src/app/ui/views/settings/settings_view_base.hpp
     src/app/ui/views/settings/shuttle_mouse_config_view.cpp
@@ -565,6 +569,8 @@ target_link_libraries(ymir-sdl3 PRIVATE
 )
 if (Ymir_ENABLE_RETROACHIEVEMENTS)
     target_link_libraries(ymir-sdl3 PRIVATE rcheevos::rcheevos)
+else ()
+    message(FATAL_ERROR "ymir-sdl3 now requires RetroAchievements support. Use -DYmir_ENABLE_RETROACHIEVEMENTS=ON")
 endif ()
 if (WIN32)
     target_link_libraries(ymir-sdl3 PRIVATE

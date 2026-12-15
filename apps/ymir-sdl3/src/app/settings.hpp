@@ -166,6 +166,13 @@ struct Settings {
         bool enableDiscordPresence;
     } general;
 
+    struct RetroAchievements {
+        bool enabled;
+        std::string username;
+        // Access token obtained when logging in. The account password is never stored.
+        std::string token;
+    } retroAchievements;
+
     struct GUI {
         enum class FrameRateOSDPosition { TopLeft, TopRight, BottomLeft, BottomRight };
 

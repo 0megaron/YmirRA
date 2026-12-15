@@ -8,6 +8,7 @@
 
 #include "services/disc_service.hpp"
 #include "services/discord_rpc_service.hpp"
+#include "services/retroachievements_service.hpp"
 #include "services/display_service.hpp"
 #include "services/file_dialog_service.hpp"
 #include "services/graphics_service.hpp"
@@ -46,6 +47,7 @@ private:
     services::UpdateCheckerService m_updateCheckerService;
     Settings m_settings;
     services::DiscordRPCService m_discordRPCService;
+    services::RetroAchievementsService m_retroAchievementsService;
     services::MouseCaptureService m_mouseCaptureService;
     services::ROMService m_romService;
     services::DiscService m_discService;

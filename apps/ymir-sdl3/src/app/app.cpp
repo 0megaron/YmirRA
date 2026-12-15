@@ -156,6 +156,7 @@ App::App()
     , m_midiService(m_context.serviceLocator)
     , m_settings(m_context)
     , m_discordRPCService(m_context, m_settings)
+    , m_retroAchievementsService(m_context, m_settings)
     , m_mouseCaptureService(m_context, m_settings)
     , m_romService(m_context, m_settings,
                    [this](std::string title, std::function<void()> fnContents) {
@@ -187,6 +188,7 @@ App::App()
     m_context.serviceLocator.Register(m_settings);
     m_context.serviceLocator.Register(m_screenshotService);
     m_context.serviceLocator.Register(m_updateCheckerService);
+    m_context.serviceLocator.Register(m_retroAchievementsService);
     m_context.serviceLocator.Register(m_mouseCaptureService);
     m_context.serviceLocator.Register(m_romService);
     m_context.serviceLocator.Register(m_discService);
@@ -573,6 +575,9 @@ void App::RunEmulator() {
     ScopeGuard sgStopUpdateCheckerThread{[&] { m_updateCheckerService.Stop(); }};
 
     ScopeGuard sgStopDiscordRPC{[&] { m_discordRPCService.Stop(); }};
+
+    m_retroAchievementsService.Start();
+    ScopeGuard sgStopRetroAchievements{[&] { m_retroAchievementsService.Stop(); }};
 
     // Get embedded file system
     auto embedfs = cmrc::Ymir_sdl3_rc::get_filesystem();
@@ -3429,6 +3434,7 @@ void App::RunEmulator() {
         m_saveStateService.CheckDebuggerStateDirty();
         m_persistenceService.DoPendingPersistences();
         m_discordRPCService.Poll();
+        m_retroAchievementsService.Poll();
     }
 
 end_loop:; // the semicolon is not a typo!

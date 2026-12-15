@@ -18,7 +18,8 @@ SettingsWindow::SettingsWindow(SharedContext &context)
     , m_audioSettingsView(context)
     , m_cartSettingsView(context)
     , m_cdblockSettingsView(context)
-    , m_tweaksSettingsView(context) {
+    , m_tweaksSettingsView(context)
+    , m_retroAchievementsSettingsView(context) {
 
     m_windowConfig.name = "Settings";
 }
@@ -94,6 +95,10 @@ void SettingsWindow::DrawContents() {
         }
         if (ImGui::BeginTabItem("Tweaks", nullptr, tabFlag(SettingsTab::Tweaks))) {
             m_tweaksSettingsView.Display();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("RetroAchievements", nullptr, tabFlag(SettingsTab::RetroAchievements))) {
+            m_retroAchievementsSettingsView.Display();
             ImGui::EndTabItem();
         }
 

@@ -12,6 +12,7 @@
 #include <app/ui/views/settings/hotkeys_settings_view.hpp>
 #include <app/ui/views/settings/input_settings_view.hpp>
 #include <app/ui/views/settings/ipl_settings_view.hpp>
+#include <app/ui/views/settings/retroachievements_settings_view.hpp>
 #include <app/ui/views/settings/system_settings_view.hpp>
 #include <app/ui/views/settings/tweaks_settings_view.hpp>
 #include <app/ui/views/settings/video_settings_view.hpp>
@@ -42,6 +43,7 @@ private:
     CartridgeSettingsView m_cartSettingsView;
     CDBlockSettingsView m_cdblockSettingsView;
     TweaksSettingsView m_tweaksSettingsView;
+    RetroAchievementsSettingsView m_retroAchievementsSettingsView;
 };
 
 } // namespace app::ui

@@ -1036,6 +1036,10 @@ void Settings::ResetToDefaults() {
     general.includeNightlyBuilds = false;
     general.enableDiscordPresence = false;
 
+    retroAchievements.enabled = false;
+    retroAchievements.username.clear();
+    retroAchievements.token.clear();
+
     gui.overrideUIScale = false;
     gui.uiScale = 1.0;
     gui.rememberWindowGeometry = true;
@@ -1222,6 +1226,12 @@ SettingsLoadResult Settings::Load(const std::filesystem::path &path) {
         uiScale = std::clamp(uiScale, 1.0, 2.0);
         gui.uiScale = uiScale;
     };
+
+    if (auto tblRetroAchievements = data["RetroAchievements"]) {
+        Parse(tblRetroAchievements, "Enabled", retroAchievements.enabled);
+        Parse(tblRetroAchievements, "Username", retroAchievements.username);
+        Parse(tblRetroAchievements, "Token", retroAchievements.token);
+    }
 
     if (auto tblGeneral = data["General"]) {
         Parse(tblGeneral, "PreloadDiscImagesToRAM", general.preloadDiscImagesToRAM);
@@ -1871,6 +1881,12 @@ SettingsSaveResult Settings::Save() {
     // clang-format off
     auto tbl = toml::table{{
         {"ConfigVersion", kConfigVersion},
+
+        {"RetroAchievements", toml::table{{
+            {"Enabled", retroAchievements.enabled},
+            {"Username", retroAchievements.username},
+            {"Token", retroAchievements.token},
+        }}},
 
         {"General", toml::table{{
             {"PreloadDiscImagesToRAM", general.preloadDiscImagesToRAM},
