@@ -40,8 +40,8 @@ void RetroAchievementsSettingsView::Display() {
     MakeDirty(ImGui::Checkbox("Enable RetroAchievements", &settings.enabled));
     widgets::ExplanationTooltip("Logs in to your RetroAchievements account automatically when Ymir starts.");
 
-    ImGui::TextWrapped("Work in progress: for now Ymir can log in to your account and identify the game "
-                       "you load. Achievements are not tracked yet.");
+    ImGui::TextWrapped("Achievements are tracked in softcore mode: save states, rewind and the rest of the "
+                       "emulator's features stay available. Hardcore mode is not implemented yet.");
 
     // -----------------------------------------------------------------------------------------------------------------
 

@@ -8,6 +8,7 @@
 
 #include <ymir/media/disc.hpp>
 #include <ymir/media/loader/loader.hpp>
+#include <ymir/sys/saturn.hpp>
 
 #include <curl/curl.h>
 
@@ -176,6 +177,8 @@ void RetroAchievementsService::Start() {
     // Hardcore mode restrictions are not implemented yet
     rc_client_set_hardcore_enabled(m_client, 0);
 
+    rc_client_set_event_handler(m_client, &RetroAchievementsService::OnEvent);
+
     // Read discs (including CHD) with Ymir's own loader
     rc_hash_callbacks_t hashCallbacks{};
     hashCallbacks.cdreader.open_track = &cdreader::OpenTrack;
@@ -211,8 +214,12 @@ void RetroAchievementsService::Stop() {
         m_queue.clear();
     }
 
-    rc_client_destroy(m_client);
-    m_client = nullptr;
+    {
+        std::lock_guard frameLock{m_frameMutex};
+        m_gameActive = false;
+        rc_client_destroy(m_client);
+        m_client = nullptr;
+    }
     m_gamePath.clear();
     m_gamePathUtf8.clear();
 
@@ -229,7 +236,14 @@ void RetroAchievementsService::Poll() {
         return;
     }
 
-    rc_client_idle(m_client);
+    {
+        std::lock_guard lock{m_frameMutex};
+        rc_client_idle(m_client);
+    }
+
+    if (m_summaryDirty.exchange(false)) {
+        RefreshSummary();
+    }
 
     // Apply results produced by the worker thread
     std::optional<LoginResult> login;
@@ -283,7 +297,11 @@ void RetroAchievementsService::Logout() {
     if (m_client == nullptr) {
         return;
     }
-    rc_client_logout(m_client);
+    {
+        std::lock_guard frameLock{m_frameMutex};
+        m_gameActive = false;
+        rc_client_logout(m_client);
+    }
 
     auto &ra = m_settings.retroAchievements;
     ra.token.clear();
@@ -305,6 +323,47 @@ RetroAchievementsService::Status RetroAchievementsService::GetStatus() const {
 
 // -----------------------------------------------------------------------------
 // Internals
+
+void RetroAchievementsService::DoFrame() {
+    if (!m_gameActive) {
+        return;
+    }
+    std::lock_guard lock{m_frameMutex};
+    if (m_client != nullptr && m_gameActive) {
+        rc_client_do_frame(m_client);
+    }
+}
+
+void RetroAchievementsService::OnSystemReset() {
+    if (!m_gameActive) {
+        return;
+    }
+    std::lock_guard lock{m_frameMutex};
+    if (m_client != nullptr && m_gameActive) {
+        rc_client_reset(m_client);
+    }
+}
+
+void RetroAchievementsService::OnStateLoaded() {
+    // Same treatment as a reset: the memory contents just jumped, so conditions that were half-way done are void
+    OnSystemReset();
+}
+
+void RetroAchievementsService::RefreshSummary() {
+    rc_client_user_game_summary_t summary{};
+    {
+        std::lock_guard frameLock{m_frameMutex};
+        if (m_client == nullptr || !m_gameActive) {
+            return;
+        }
+        rc_client_get_user_game_summary(m_client, &summary);
+    }
+
+    std::lock_guard lock{m_stateMutex};
+    m_status.numAchievements = summary.num_core_achievements;
+    m_status.numUnlocked = summary.num_unlocked_achievements;
+    m_status.totalPoints = summary.points_core;
+}
 
 void RetroAchievementsService::SetStatus(LoginState state, std::string message) {
     std::lock_guard lock{m_stateMutex};
@@ -335,13 +394,19 @@ void RetroAchievementsService::BeginLoadGame(const std::filesystem::path &path) 
         m_status.numAchievements = m_status.numUnlocked = m_status.totalPoints = 0;
         m_lastLogMessage.clear();
     }
+    std::lock_guard frameLock{m_frameMutex};
+    m_gameActive = false;
     rc_client_begin_identify_and_load_game(m_client, RC_CONSOLE_SATURN, m_gamePathUtf8.c_str(), nullptr, 0,
                                            &RetroAchievementsService::OnGameLoaded, this);
 }
 
 void RetroAchievementsService::UnloadGame() {
     // Aborts any load in progress (its callback is invoked with RC_ABORTED and ignored)
-    rc_client_unload_game(m_client);
+    {
+        std::lock_guard frameLock{m_frameMutex};
+        m_gameActive = false;
+        rc_client_unload_game(m_client);
+    }
     m_gamePath.clear();
     m_gamePathUtf8.clear();
 
@@ -378,9 +443,40 @@ void RetroAchievementsService::ServerCall(const rc_api_request_t *request,
     self->EnqueueRequest(std::move(req));
 }
 
-uint32_t RetroAchievementsService::ReadMemory(uint32_t, uint8_t *, uint32_t, rc_client_t *) {
-    // Not needed until games are loaded into rc_client (later stage)
-    return 0;
+uint32_t RetroAchievementsService::ReadMemory(uint32_t address, uint8_t *buffer, uint32_t numBytes,
+                                              rc_client_t *client) {
+    // May be called from the emulator thread (every frame) or from the HTTP worker thread (when validating the
+    // achievement set right after it was downloaded). It only reads plain bytes from fixed-size arrays.
+    //
+    // RetroAchievements memory map for the Sega Saturn:
+    //   0x000000-0x0FFFFF  Work RAM Low  (Saturn address 0x00200000)
+    //   0x100000-0x1FFFFF  Work RAM High (Saturn address 0x06000000)
+    //
+    // Achievement sets for this console were authored using the Beetle Saturn core, which exposes memory swapped in
+    // 16-bit units: the byte the achievement addresses as `X` is the byte the SH-2 sees at `X ^ 1`. This makes 16-bit
+    // reads (little-endian in rcheevos) return the same value the big-endian SH-2 sees. Ymir keeps RAM in the SH-2's
+    // natural byte order, so the same swap is applied here.
+    auto *self = static_cast<RetroAchievementsService *>(rc_client_get_userdata(client));
+    if (self == nullptr || !self->m_context.saturn.instance) {
+        return 0;
+    }
+    const auto &mem = self->m_context.saturn.instance->mem;
+
+    constexpr uint32_t kLowSize = 0x100000;
+    constexpr uint32_t kHighSize = 0x100000;
+
+    uint32_t count = 0;
+    for (; count < numBytes; ++count) {
+        const uint32_t ra = address + count;
+        if (ra < kLowSize) {
+            buffer[count] = mem.WRAMLow[ra ^ 1u];
+        } else if (ra - kLowSize < kHighSize) {
+            buffer[count] = mem.WRAMHigh[(ra - kLowSize) ^ 1u];
+        } else {
+            break;
+        }
+    }
+    return count;
 }
 
 void RetroAchievementsService::OnLoginFinished(int result, const char *errorMessage, rc_client_t *client,
@@ -444,6 +540,7 @@ void RetroAchievementsService::OnGameLoaded(int result, const char *errorMessage
         self->m_status.numUnlocked = summary.num_unlocked_achievements;
         self->m_status.totalPoints = summary.points_core;
         self->m_status.gameMessage.clear();
+        self->m_gameActive = true;
         return;
     }
 
@@ -452,10 +549,54 @@ void RetroAchievementsService::OnGameLoaded(int result, const char *errorMessage
     if (!self->m_lastLogMessage.empty() && self->m_lastLogMessage != message) {
         message += fmt::format(" ({})", self->m_lastLogMessage);
     }
+    self->m_gameActive = false;
     self->m_status.gameState = GameState::Failed;
     self->m_status.gameId = 0;
     self->m_status.gameTitle.clear();
     self->m_status.gameMessage = std::move(message);
+}
+
+void RetroAchievementsService::OnEvent(const rc_client_event_t *event, rc_client_t *client) {
+    // Runs on the emulator thread (inside rc_client_do_frame) or on the HTTP worker thread.
+    // SharedContext::DisplayMessage is safe to call from any thread.
+    auto *self = static_cast<RetroAchievementsService *>(rc_client_get_userdata(client));
+    if (self == nullptr) {
+        return;
+    }
+
+    switch (event->type) {
+    case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
+        if (event->achievement != nullptr) {
+            self->m_context.DisplayMessage(fmt::format("Achievement unlocked: {} ({} points)",
+                                                       event->achievement->title ? event->achievement->title : "?",
+                                                       event->achievement->points));
+        }
+        self->m_summaryDirty = true;
+        break;
+    case RC_CLIENT_EVENT_GAME_COMPLETED: {
+        const rc_client_game_t *game = rc_client_get_game_info(client);
+        self->m_context.DisplayMessage(fmt::format("Congratulations! You have unlocked every achievement in {}",
+                                                   (game && game->title) ? game->title : "this game"));
+        self->m_summaryDirty = true;
+        break;
+    }
+    case RC_CLIENT_EVENT_SERVER_ERROR:
+        if (event->server_error != nullptr) {
+            self->m_context.DisplayMessage(fmt::format("RetroAchievements server error ({}): {}",
+                                                       event->server_error->api ? event->server_error->api : "?",
+                                                       event->server_error->error_message
+                                                           ? event->server_error->error_message
+                                                           : "unknown error"));
+        }
+        break;
+    case RC_CLIENT_EVENT_DISCONNECTED:
+        self->m_context.DisplayMessage("RetroAchievements: connection lost, unlocks will be sent when it is back");
+        break;
+    case RC_CLIENT_EVENT_RECONNECTED:
+        self->m_context.DisplayMessage("RetroAchievements: connection restored");
+        break;
+    default: break;
+    }
 }
 
 void RetroAchievementsService::OnLogMessage(const char *message, const rc_client_t *client) {
@@ -547,7 +688,15 @@ void RetroAchievementsService::WorkerThread() {
             response.body_length = body.size();
             response.http_status_code = RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
         }
-        req.callback(&response, req.callbackData);
+        {
+            // rcheevos expects its API calls (including the completion of server requests) not to overlap with
+            // loading/unloading games or evaluating frames, so this uses the same lock as those operations.
+            // Lock order is always m_frameMutex -> rcheevos' internal mutex.
+            std::lock_guard frameLock{m_frameMutex};
+            if (m_client != nullptr) {
+                req.callback(&response, req.callbackData);
+            }
+        }
     }
 
     curl_easy_cleanup(curl);

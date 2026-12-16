@@ -3484,15 +3484,18 @@ void App::EmulatorThread() {
             switch (evt.type) {
             case FactoryReset:
                 m_context.saturn.instance->FactoryReset();
+                m_retroAchievementsService.OnSystemReset();
                 m_context.DisplayMessage("Factory reset triggered");
                 break;
             case HardReset:
                 m_context.saturn.instance->Reset(true);
+                m_retroAchievementsService.OnSystemReset();
                 m_context.rewindBuffer.Reset();
                 m_context.DisplayMessage("Hard reset triggered");
                 break;
             case SoftReset:
                 m_context.saturn.instance->Reset(false);
+                m_retroAchievementsService.OnSystemReset();
                 m_context.DisplayMessage("Soft reset triggered");
                 break;
             case SetResetButton:
@@ -3648,6 +3651,7 @@ void App::EmulatorThread() {
                     if (!m_context.saturn.instance->LoadState(m_context.rewindBuffer.NextState)) {
                         doRunFrame = false;
                     }
+                    m_retroAchievementsService.OnStateLoaded();
                 } else {
                     doRunFrame = false;
                 }
@@ -3655,6 +3659,9 @@ void App::EmulatorThread() {
 
             if (doRunFrame) [[likely]] {
                 m_context.saturn.instance->RunFrame();
+                if (!m_context.rewinding) {
+                    m_retroAchievementsService.DoFrame();
+                }
             }
 
             if (rewindEnabled && !m_context.rewinding) {

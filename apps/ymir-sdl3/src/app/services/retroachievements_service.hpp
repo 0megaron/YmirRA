@@ -15,6 +15,7 @@
 
 // Forward declarations of rcheevos types to avoid leaking its headers
 struct rc_client_t;
+struct rc_client_event_t;
 struct rc_api_request_t;
 struct rc_api_server_response_t;
 
@@ -22,11 +23,12 @@ namespace app::services {
 
 /// @brief RetroAchievements integration (built on top of rcheevos' rc_client).
 ///
-/// Current scope: account login and game identification (disc hashing + achievement set download).
-/// Achievement tracking will be added in later stages.
+/// Current scope: account login, game identification and achievement tracking in softcore mode.
+/// Hardcore mode (which disables save states, rewind, etc.) is not implemented.
 ///
 /// Thread safety:
 /// - `Start`, `Stop`, `Poll`, `LoginWithPassword` and `Logout` must be called from the GUI thread.
+/// - `DoFrame`, `OnSystemReset` and `OnStateLoaded` must be called from the emulator thread.
 /// - `GetStatus` can be called from any thread.
 /// - HTTP requests run on a dedicated worker thread. Results from the worker are only stored in this class and applied
 ///   to `Settings` from `Poll()`, so `Settings` is never touched from the worker thread.
@@ -77,6 +79,16 @@ public:
     /// @brief Retrieves a snapshot of the current login status.
     Status GetStatus() const;
 
+    /// @brief Evaluates achievements against the emulated memory. Call once after every emulated frame.
+    void DoFrame();
+
+    /// @brief Notifies that the emulated system was reset.
+    void OnSystemReset();
+
+    /// @brief Notifies that the emulator state was replaced (save state loaded, rewind). Achievement progress is
+    /// reset since the memory contents jumped.
+    void OnStateLoaded();
+
 private:
     struct HttpRequest {
         std::string url;
@@ -98,6 +110,7 @@ private:
     static void OnLoginFinished(int result, const char *errorMessage, rc_client_t *client, void *userdata);
     static void OnGameLoaded(int result, const char *errorMessage, rc_client_t *client, void *userdata);
     static void OnLogMessage(const char *message, const rc_client_t *client);
+    static void OnEvent(const rc_client_event_t *event, rc_client_t *client);
 
     void EnqueueRequest(HttpRequest &&request);
     void WorkerThread();
@@ -106,6 +119,7 @@ private:
     void BeginTokenLogin(const std::string &username, const std::string &token);
     void BeginLoadGame(const std::filesystem::path &path);
     void UnloadGame();
+    void RefreshSummary();
 
     [[maybe_unused]] SharedContext &m_context;
     Settings &m_settings;
@@ -115,6 +129,11 @@ private:
     std::filesystem::path m_gamePath; // disc currently loaded (or being loaded) into rc_client; empty = none
     std::string m_gamePathUtf8;
     std::atomic<bool> m_tokenLoginInFlight = false; // set while a login with the saved token is in progress
+
+    // Serializes calls that evaluate or destroy the loaded game (emulator thread vs. GUI thread)
+    std::mutex m_frameMutex;
+    std::atomic<bool> m_gameActive = false;   // a game with achievements is loaded in rc_client
+    std::atomic<bool> m_summaryDirty = false; // achievement counters need to be refreshed
 
     // HTTP worker
     std::thread m_worker;

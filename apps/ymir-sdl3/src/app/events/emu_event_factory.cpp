@@ -5,6 +5,7 @@
 #include <app/shared_context.hpp>
 
 #include <app/services/graphics_service.hpp>
+#include <app/services/retroachievements_service.hpp>
 #include <app/services/save_state_service.hpp>
 
 #include <app/services/gfx/gfx_context_impls.hpp>
@@ -807,6 +808,8 @@ EmuEvent LoadState(uint32 slotIndex) {
             // Update the undo load state
             saves.PushUndoLoadState(std::move(undoLoadState));
 
+            ctx.serviceLocator.GetRequired<services::RetroAchievementsService>().OnStateLoaded();
+
             ctx.EnqueueEvent(events::gui::StateLoaded(slotIndex));
         } else {
             devlog::warn<grp::base>("Failed to load save state");
@@ -862,6 +865,7 @@ EmuEvent UndoLoadState() {
         }
 
         if (ctx.saturn.instance->LoadState(*saves.PopUndoLoadState(), true)) {
+            ctx.serviceLocator.GetRequired<services::RetroAchievementsService>().OnStateLoaded();
             ctx.DisplayMessage("Undid load state");
         } else {
             devlog::warn<grp::base>("Failed to undo load state");
