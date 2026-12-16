@@ -2,15 +2,155 @@
 
 #include <rc_api_request.h>
 #include <rc_client.h>
+#include <rc_consoles.h>
 #include <rc_error.h>
+#include <rc_hash.h>
+
+#include <ymir/media/disc.hpp>
+#include <ymir/media/loader/loader.hpp>
 
 #include <curl/curl.h>
 
 #include <fmt/format.h>
 
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <memory>
 #include <utility>
 
 namespace app::services {
+
+// -----------------------------------------------------------------------------
+// Disc reader for rcheevos
+//
+// rcheevos reads discs through a small set of callbacks. Instead of letting it parse CUE/BIN files by itself (it can't
+// read CHD at all), these callbacks use Ymir's own disc loader, so every format supported by the emulator also works
+// for achievements.
+//
+// Sector numbers used by rcheevos are absolute logical block addresses (LBA), where LBA 0 is the first sector of the
+// first track. Ymir uses frame addresses (FAD), which are LBA + 150 (the 2 second lead-in).
+
+namespace cdreader {
+
+inline constexpr uint32_t kFADOffset = 150;
+
+struct TrackHandle {
+    ymir::media::Disc disc;
+    const ymir::media::Track *track = nullptr;
+};
+
+static std::filesystem::path PathFromUtf8(const char *path) {
+    const char *end = path + std::strlen(path);
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(path),
+                                               reinterpret_cast<const char8_t *>(end)));
+}
+
+static std::string PathToUtf8(const std::filesystem::path &path) {
+    const auto u8 = path.u8string();
+    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+}
+
+static bool IsDataTrack(const ymir::media::Track &track) {
+    return track.controlADR != 0x00 && (track.controlADR & 0x40) != 0;
+}
+
+static const ymir::media::Track *SelectTrack(const ymir::media::Disc &disc, uint32_t trackNumber) {
+    if (disc.sessions.empty()) {
+        return nullptr;
+    }
+    const auto &session = disc.sessions.front();
+
+    auto exists = [](const ymir::media::Track &t) { return t.controlADR != 0x00; };
+
+    switch (trackNumber) {
+    case RC_HASH_CDTRACK_FIRST_DATA:
+        for (const auto &t : session.tracks) {
+            if (exists(t) && IsDataTrack(t)) {
+                return &t;
+            }
+        }
+        return nullptr;
+    case RC_HASH_CDTRACK_LAST: {
+        const ymir::media::Track *last = nullptr;
+        for (const auto &t : session.tracks) {
+            if (exists(t)) {
+                last = &t;
+            }
+        }
+        return last;
+    }
+    case RC_HASH_CDTRACK_LARGEST: {
+        const ymir::media::Track *largest = nullptr;
+        for (const auto &t : session.tracks) {
+            if (exists(t) && (largest == nullptr || (t.endFrameAddress - t.startFrameAddress) >
+                                                        (largest->endFrameAddress - largest->startFrameAddress))) {
+                largest = &t;
+            }
+        }
+        return largest;
+    }
+    case RC_HASH_CDTRACK_FIRST_OF_SECOND_SESSION:
+        if (disc.sessions.size() < 2) {
+            return nullptr;
+        }
+        {
+            const auto &second = disc.sessions[1];
+            const auto &t = second.tracks[std::min<uint32_t>(second.firstTrackIndex, 98)];
+            return exists(t) ? &t : nullptr;
+        }
+    default:
+        if (trackNumber >= 1 && trackNumber <= session.tracks.size() && exists(session.tracks[trackNumber - 1])) {
+            return &session.tracks[trackNumber - 1];
+        }
+        return nullptr;
+    }
+}
+
+static void *OpenTrack(const char *path, uint32_t trackNumber) {
+    auto handle = std::make_unique<TrackHandle>();
+    const bool ok = ymir::media::LoadDisc(PathFromUtf8(path), handle->disc, false,
+                                          [](ymir::media::MessageType, std::string) {});
+    if (!ok) {
+        return nullptr;
+    }
+    handle->track = SelectTrack(handle->disc, trackNumber);
+    if (handle->track == nullptr) {
+        return nullptr;
+    }
+    return handle.release();
+}
+
+static size_t ReadSector(void *trackHandle, uint32_t sector, void *buffer, size_t requestedBytes) {
+    const auto *handle = static_cast<const TrackHandle *>(trackHandle);
+    if (handle == nullptr || handle->track == nullptr || buffer == nullptr) {
+        return 0;
+    }
+
+    std::array<uint8_t, 2048> data{};
+    if (!handle->track->ReadSectorUserData(sector + kFADOffset, data)) {
+        return 0;
+    }
+
+    const size_t count = std::min<size_t>(requestedBytes, data.size());
+    std::memcpy(buffer, data.data(), count);
+    return count;
+}
+
+static void CloseTrack(void *trackHandle) {
+    delete static_cast<TrackHandle *>(trackHandle);
+}
+
+static uint32_t FirstTrackSector(void *trackHandle) {
+    const auto *handle = static_cast<const TrackHandle *>(trackHandle);
+    if (handle == nullptr || handle->track == nullptr) {
+        return 0;
+    }
+    const uint32_t fad = handle->track->index01FrameAddress;
+    return fad >= kFADOffset ? fad - kFADOffset : 0;
+}
+
+} // namespace cdreader
 
 // -----------------------------------------------------------------------------
 // Construction / lifetime
@@ -35,6 +175,17 @@ void RetroAchievementsService::Start() {
 
     // Hardcore mode restrictions are not implemented yet
     rc_client_set_hardcore_enabled(m_client, 0);
+
+    // Read discs (including CHD) with Ymir's own loader
+    rc_hash_callbacks_t hashCallbacks{};
+    hashCallbacks.cdreader.open_track = &cdreader::OpenTrack;
+    hashCallbacks.cdreader.read_sector = &cdreader::ReadSector;
+    hashCallbacks.cdreader.close_track = &cdreader::CloseTrack;
+    hashCallbacks.cdreader.first_track_sector = &cdreader::FirstTrackSector;
+    rc_client_set_hash_callbacks(m_client, &hashCallbacks);
+
+    // Keep the last warning/error around to explain failures in the UI
+    rc_client_enable_logging(m_client, RC_CLIENT_LOG_LEVEL_WARN, &RetroAchievementsService::OnLogMessage);
 
     char clause[64]{};
     rc_client_get_user_agent_clause(m_client, clause, sizeof(clause));
@@ -62,6 +213,8 @@ void RetroAchievementsService::Stop() {
 
     rc_client_destroy(m_client);
     m_client = nullptr;
+    m_gamePath.clear();
+    m_gamePathUtf8.clear();
 
     curl_global_cleanup();
 
@@ -92,6 +245,7 @@ void RetroAchievementsService::Poll() {
         ra.username = login->username;
         ra.token = login->token;
         m_settings.MakeDirty();
+        m_autoLoginTried = true; // we are already logged in; no need to log in again with the new token
     }
     if (clearToken) {
         ra.token.clear();
@@ -102,6 +256,15 @@ void RetroAchievementsService::Poll() {
     if (!m_autoLoginTried && ra.enabled && !ra.username.empty() && !ra.token.empty()) {
         m_autoLoginTried = true;
         BeginTokenLogin(ra.username, ra.token);
+    }
+
+    // Keep the game loaded in rc_client in sync with the disc loaded in the emulator
+    const std::filesystem::path discPath = ra.enabled ? m_context.state.loadedDiscImagePath : std::filesystem::path{};
+    if (!m_gamePath.empty() && m_gamePath != discPath) {
+        UnloadGame();
+    }
+    if (m_gamePath.empty() && !discPath.empty() && GetStatus().state == LoginState::LoggedIn) {
+        BeginLoadGame(discPath);
     }
 }
 
@@ -127,6 +290,8 @@ void RetroAchievementsService::Logout() {
     m_settings.MakeDirty();
     m_autoLoginTried = true; // don't log back in automatically after an explicit logout
     m_tokenLoginInFlight = false;
+    m_gamePath.clear();
+    m_gamePathUtf8.clear();
 
     std::lock_guard lock{m_stateMutex};
     m_pendingLogin.reset();
@@ -156,6 +321,36 @@ void RetroAchievementsService::BeginTokenLogin(const std::string &username, cons
     SetStatus(LoginState::LoggingIn, "");
     rc_client_begin_login_with_token(m_client, username.c_str(), token.c_str(),
                                      &RetroAchievementsService::OnLoginFinished, this);
+}
+
+void RetroAchievementsService::BeginLoadGame(const std::filesystem::path &path) {
+    m_gamePath = path;
+    m_gamePathUtf8 = cdreader::PathToUtf8(path);
+    {
+        std::lock_guard lock{m_stateMutex};
+        m_status.gameState = GameState::Loading;
+        m_status.gameId = 0;
+        m_status.gameTitle.clear();
+        m_status.gameMessage.clear();
+        m_status.numAchievements = m_status.numUnlocked = m_status.totalPoints = 0;
+        m_lastLogMessage.clear();
+    }
+    rc_client_begin_identify_and_load_game(m_client, RC_CONSOLE_SATURN, m_gamePathUtf8.c_str(), nullptr, 0,
+                                           &RetroAchievementsService::OnGameLoaded, this);
+}
+
+void RetroAchievementsService::UnloadGame() {
+    // Aborts any load in progress (its callback is invoked with RC_ABORTED and ignored)
+    rc_client_unload_game(m_client);
+    m_gamePath.clear();
+    m_gamePathUtf8.clear();
+
+    std::lock_guard lock{m_stateMutex};
+    m_status.gameState = GameState::None;
+    m_status.gameId = 0;
+    m_status.gameTitle.clear();
+    m_status.gameMessage.clear();
+    m_status.numAchievements = m_status.numUnlocked = m_status.totalPoints = 0;
 }
 
 void RetroAchievementsService::EnqueueRequest(HttpRequest &&request) {
@@ -225,6 +420,51 @@ void RetroAchievementsService::OnLoginFinished(int result, const char *errorMess
     }
 
     self->SetStatus(LoginState::Failed, fmt::format("Login failed: {}", message));
+}
+
+void RetroAchievementsService::OnGameLoaded(int result, const char *errorMessage, rc_client_t *client,
+                                            void *userdata) {
+    // Runs on the HTTP worker thread (or on the calling thread if loading fails immediately)
+    auto *self = static_cast<RetroAchievementsService *>(userdata);
+
+    if (result == RC_ABORTED) {
+        return; // the game was unloaded while loading; the new state has already been set
+    }
+
+    const rc_client_game_t *game = result == RC_OK ? rc_client_get_game_info(client) : nullptr;
+    if (game != nullptr && game->id != 0) {
+        rc_client_user_game_summary_t summary{};
+        rc_client_get_user_game_summary(client, &summary);
+
+        std::lock_guard lock{self->m_stateMutex};
+        self->m_status.gameState = GameState::Loaded;
+        self->m_status.gameId = game->id;
+        self->m_status.gameTitle = game->title ? game->title : "";
+        self->m_status.numAchievements = summary.num_core_achievements;
+        self->m_status.numUnlocked = summary.num_unlocked_achievements;
+        self->m_status.totalPoints = summary.points_core;
+        self->m_status.gameMessage.clear();
+        return;
+    }
+
+    std::string message = errorMessage ? errorMessage : "Game not recognized by RetroAchievements";
+    std::lock_guard lock{self->m_stateMutex};
+    if (!self->m_lastLogMessage.empty() && self->m_lastLogMessage != message) {
+        message += fmt::format(" ({})", self->m_lastLogMessage);
+    }
+    self->m_status.gameState = GameState::Failed;
+    self->m_status.gameId = 0;
+    self->m_status.gameTitle.clear();
+    self->m_status.gameMessage = std::move(message);
+}
+
+void RetroAchievementsService::OnLogMessage(const char *message, const rc_client_t *client) {
+    auto *self = static_cast<RetroAchievementsService *>(rc_client_get_userdata(client));
+    if (self == nullptr || message == nullptr) {
+        return;
+    }
+    std::lock_guard lock{self->m_stateMutex};
+    self->m_lastLogMessage = message;
 }
 
 // -----------------------------------------------------------------------------

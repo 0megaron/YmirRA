@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -21,7 +22,8 @@ namespace app::services {
 
 /// @brief RetroAchievements integration (built on top of rcheevos' rc_client).
 ///
-/// Current scope: account login only. Achievement tracking will be added in later stages.
+/// Current scope: account login and game identification (disc hashing + achievement set download).
+/// Achievement tracking will be added in later stages.
 ///
 /// Thread safety:
 /// - `Start`, `Stop`, `Poll`, `LoginWithPassword` and `Logout` must be called from the GUI thread.
@@ -32,11 +34,21 @@ class RetroAchievementsService {
 public:
     enum class LoginState { LoggedOut, LoggingIn, LoggedIn, Failed };
 
+    enum class GameState { None, Loading, Loaded, Failed };
+
     struct Status {
         LoginState state = LoginState::LoggedOut;
         std::string displayName;
         uint32_t score = 0;
         std::string message; // last error or informational message
+
+        GameState gameState = GameState::None;
+        uint32_t gameId = 0;
+        std::string gameTitle;
+        uint32_t numAchievements = 0;
+        uint32_t numUnlocked = 0;
+        uint32_t totalPoints = 0;
+        std::string gameMessage; // error message when gameState == Failed
     };
 
     RetroAchievementsService(SharedContext &context, Settings &settings);
@@ -84,18 +96,24 @@ private:
                            void *callbackData, rc_client_t *client);
     static uint32_t ReadMemory(uint32_t address, uint8_t *buffer, uint32_t numBytes, rc_client_t *client);
     static void OnLoginFinished(int result, const char *errorMessage, rc_client_t *client, void *userdata);
+    static void OnGameLoaded(int result, const char *errorMessage, rc_client_t *client, void *userdata);
+    static void OnLogMessage(const char *message, const rc_client_t *client);
 
     void EnqueueRequest(HttpRequest &&request);
     void WorkerThread();
 
     void SetStatus(LoginState state, std::string message);
     void BeginTokenLogin(const std::string &username, const std::string &token);
+    void BeginLoadGame(const std::filesystem::path &path);
+    void UnloadGame();
 
     [[maybe_unused]] SharedContext &m_context;
     Settings &m_settings;
 
     rc_client_t *m_client = nullptr;
     bool m_autoLoginTried = false;
+    std::filesystem::path m_gamePath; // disc currently loaded (or being loaded) into rc_client; empty = none
+    std::string m_gamePathUtf8;
     std::atomic<bool> m_tokenLoginInFlight = false; // set while a login with the saved token is in progress
 
     // HTTP worker
@@ -111,6 +129,7 @@ private:
     Status m_status;
     std::optional<LoginResult> m_pendingLogin; // successful login to be saved by Poll()
     bool m_clearSavedToken = false;            // saved token was rejected; Poll() must erase it
+    std::string m_lastLogMessage;              // last warning/error reported by rcheevos (for diagnostics)
 };
 
 } // namespace app::services

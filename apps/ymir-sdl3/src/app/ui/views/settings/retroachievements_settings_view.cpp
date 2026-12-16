@@ -40,8 +40,8 @@ void RetroAchievementsSettingsView::Display() {
     MakeDirty(ImGui::Checkbox("Enable RetroAchievements", &settings.enabled));
     widgets::ExplanationTooltip("Logs in to your RetroAchievements account automatically when Ymir starts.");
 
-    ImGui::TextWrapped("Work in progress: for now Ymir can only log in to your account. "
-                       "Achievements are not tracked yet.");
+    ImGui::TextWrapped("Work in progress: for now Ymir can log in to your account and identify the game "
+                       "you load. Achievements are not tracked yet.");
 
     // -----------------------------------------------------------------------------------------------------------------
 
@@ -79,6 +79,35 @@ void RetroAchievementsSettingsView::Display() {
 
     if (!status.message.empty()) {
         ImGui::TextWrapped("%s", status.message.c_str());
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+
+    ImGui::PushFont(imguiData->fonts.sansSerif.bold, imguiData->fontSizes.large);
+    ImGui::SeparatorText("Game");
+    ImGui::PopFont();
+
+    using GameState = services::RetroAchievementsService::GameState;
+    if (!settings.enabled) {
+        ImGui::TextUnformatted("RetroAchievements is disabled.");
+    } else if (!loggedIn) {
+        ImGui::TextUnformatted("Log in to identify the loaded game.");
+    } else if (m_context.state.loadedDiscImagePath.empty()) {
+        ImGui::TextUnformatted("No disc loaded.");
+    } else {
+        switch (status.gameState) {
+        case GameState::None:
+        case GameState::Loading: ImGui::TextUnformatted("Identifying game..."); break;
+        case GameState::Loaded:
+            ImGui::TextWrapped("%s", fmt::format("Game: {}", status.gameTitle).c_str());
+            ImGui::TextUnformatted(fmt::format("{} achievements ({} unlocked), {} points", status.numAchievements,
+                                               status.numUnlocked, status.totalPoints)
+                                       .c_str());
+            break;
+        case GameState::Failed:
+            ImGui::TextWrapped("%s", fmt::format("Could not load this game: {}", status.gameMessage).c_str());
+            break;
+        }
     }
 
     ImGui::Spacing();

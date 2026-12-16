@@ -63,6 +63,9 @@ target_include_directories(rcheevos
 )
 set_target_properties(rcheevos PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
 
+# Enables rc_client's game identification API (rc_client_begin_identify_and_load_game and friends)
+target_compile_definitions(rcheevos PUBLIC RC_CLIENT_SUPPORTS_HASH)
+
 find_package(Threads REQUIRED)
 target_link_libraries(rcheevos PRIVATE Threads::Threads)
 
