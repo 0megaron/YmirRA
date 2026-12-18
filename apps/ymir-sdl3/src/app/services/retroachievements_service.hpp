@@ -3,7 +3,12 @@
 #include <app/settings.hpp>
 #include <app/shared_context.hpp>
 
+#include "retroachievements_images.hpp"
+
+#include <imgui.h>
+
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -12,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 // Forward declarations of rcheevos types to avoid leaking its headers
 struct rc_client_t;
@@ -37,6 +43,15 @@ public:
     enum class LoginState { LoggedOut, LoggingIn, LoggedIn, Failed };
 
     enum class GameState { None, Loading, Loaded, Failed };
+
+    struct AchievementInfo {
+        uint32_t id = 0;
+        std::string title;
+        std::string description;
+        uint32_t points = 0;
+        bool unlocked = false;
+        std::string iconUrl; // badge to display: the colored one when unlocked, the locked (gray) one otherwise
+    };
 
     struct Status {
         LoginState state = LoginState::LoggedOut;
@@ -79,6 +94,17 @@ public:
     /// @brief Retrieves a snapshot of the current login status.
     Status GetStatus() const;
 
+    /// @brief Retrieves a snapshot of the achievements of the loaded game (empty if there is no game loaded).
+    std::vector<AchievementInfo> GetAchievements() const;
+
+    /// @brief Retrieves the texture of an achievement badge. The image is downloaded in the background the first time
+    /// it is requested. Call from the GUI thread.
+    /// @return the texture ID, or 0 while the image is loading or if it could not be loaded
+    ImTextureID GetImage(const std::string &url);
+
+    /// @brief Draws the achievement unlock notifications on top of the given viewport. Call from the GUI thread.
+    void DrawOverlay(const ImGuiViewport *viewport);
+
     /// @brief Evaluates achievements against the emulated memory. Call once after every emulated frame.
     void DoFrame();
 
@@ -120,6 +146,7 @@ private:
     void BeginLoadGame(const std::filesystem::path &path);
     void UnloadGame();
     void RefreshSummary();
+    void RefreshAchievementList();
 
     [[maybe_unused]] SharedContext &m_context;
     Settings &m_settings;
@@ -134,6 +161,22 @@ private:
     std::mutex m_frameMutex;
     std::atomic<bool> m_gameActive = false;   // a game with achievements is loaded in rc_client
     std::atomic<bool> m_summaryDirty = false; // achievement counters need to be refreshed
+
+    // Achievement list and unlock notifications
+    struct Toast {
+        std::string title;
+        std::string description;
+        uint32_t points = 0;
+        std::string iconUrl;
+        std::chrono::steady_clock::time_point start;
+    };
+
+    ImageCache m_images;
+    std::atomic<bool> m_listDirty = false;
+    mutable std::mutex m_listMutex;
+    std::vector<AchievementInfo> m_achievements;
+    std::mutex m_toastMutex;
+    std::deque<Toast> m_toasts;
 
     // HTTP worker
     std::thread m_worker;

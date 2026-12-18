@@ -5,6 +5,7 @@
 
 #include <app/ui/windows/about_window.hpp>
 #include <app/ui/windows/backup_ram_manager_window.hpp>
+#include <app/ui/windows/achievements_window.hpp>
 #include <app/ui/windows/message_history_window.hpp>
 #include <app/ui/windows/peripheral_config_window.hpp>
 #include <app/ui/windows/settings_window.hpp>
@@ -106,6 +107,9 @@ public:
     ui::MessageHistoryWindow &MessageHistoryWindow() {
         return m_messageHistoryWindow;
     }
+    ui::AchievementsWindow &AchievementsWindow() {
+        return m_achievementsWindow;
+    }
     ui::AboutWindow &AboutWindow() {
         return m_aboutWindow;
     }
@@ -153,6 +157,7 @@ private:
     ui::SettingsWindow m_settingsWindow;
     ui::PeripheralConfigWindow m_periphConfigWindow;
     ui::MessageHistoryWindow m_messageHistoryWindow;
+    ui::AchievementsWindow m_achievementsWindow;
     ui::AboutWindow m_aboutWindow;
     ui::UpdateOnboardingWindow m_updateOnboardingWindow;
     ui::UpdateWindow m_updateWindow;

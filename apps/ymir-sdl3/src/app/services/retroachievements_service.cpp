@@ -1,4 +1,8 @@
 #include "retroachievements_service.hpp"
+#include "retroachievements_hash.hpp"
+
+#include <app/imgui_data.hpp>
+#include <app/services/graphics_service.hpp>
 
 #include <rc_api_request.h>
 #include <rc_client.h>
@@ -16,7 +20,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <utility>
 
@@ -154,6 +160,53 @@ static uint32_t FirstTrackSector(void *trackHandle) {
 } // namespace cdreader
 
 // -----------------------------------------------------------------------------
+// Standalone disc hashing (used by the command line tool)
+
+std::optional<std::string> ComputeSaturnDiscHash(const std::filesystem::path &path) {
+    const std::string pathUtf8 = cdreader::PathToUtf8(path);
+
+    rc_hash_callbacks_t callbacks{};
+    callbacks.cdreader.open_track = &cdreader::OpenTrack;
+    callbacks.cdreader.read_sector = &cdreader::ReadSector;
+    callbacks.cdreader.close_track = &cdreader::CloseTrack;
+    callbacks.cdreader.first_track_sector = &cdreader::FirstTrackSector;
+
+    rc_hash_iterator_t iterator;
+    rc_hash_initialize_iterator(&iterator, pathUtf8.c_str(), nullptr, 0);
+    // Replace the whole reader (rcheevos installs a default one that takes precedence over individual callbacks)
+    iterator.callbacks.cdreader = callbacks.cdreader;
+
+    char hash[33]{};
+    const int ok = rc_hash_generate(hash, RC_CONSOLE_SATURN, &iterator);
+    rc_hash_destroy_iterator(&iterator);
+
+    if (!ok || hash[0] == '\0') {
+        return std::nullopt;
+    }
+    return std::string(hash);
+}
+
+int RunHashTool(std::istream &in, std::ostream &out) {
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+        const auto hash = ComputeSaturnDiscHash(cdreader::PathFromUtf8(line.c_str()));
+        if (hash) {
+            out << "OK\t" << *hash << '\t' << line << '\n';
+        } else {
+            out << "ERR\t\t" << line << '\n';
+        }
+        out.flush();
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
 // Construction / lifetime
 
 RetroAchievementsService::RetroAchievementsService(SharedContext &context, Settings &settings)
@@ -196,6 +249,7 @@ void RetroAchievementsService::Start() {
 
     m_stopRequested = false;
     m_worker = std::thread([this] { WorkerThread(); });
+    m_images.Start(m_userAgent);
 }
 
 void RetroAchievementsService::Stop() {
@@ -213,6 +267,7 @@ void RetroAchievementsService::Stop() {
         std::lock_guard lock{m_queueMutex};
         m_queue.clear();
     }
+    m_images.Stop();
 
     {
         std::lock_guard frameLock{m_frameMutex};
@@ -244,6 +299,10 @@ void RetroAchievementsService::Poll() {
     if (m_summaryDirty.exchange(false)) {
         RefreshSummary();
     }
+    if (m_listDirty.exchange(false)) {
+        RefreshAchievementList();
+    }
+    m_images.Poll(m_context.serviceLocator.GetRequired<GraphicsService>());
 
     // Apply results produced by the worker thread
     std::optional<LoginResult> login;
@@ -310,6 +369,10 @@ void RetroAchievementsService::Logout() {
     m_tokenLoginInFlight = false;
     m_gamePath.clear();
     m_gamePathUtf8.clear();
+    {
+        std::lock_guard listLock{m_listMutex};
+        m_achievements.clear();
+    }
 
     std::lock_guard lock{m_stateMutex};
     m_pendingLogin.reset();
@@ -347,6 +410,130 @@ void RetroAchievementsService::OnSystemReset() {
 void RetroAchievementsService::OnStateLoaded() {
     // Same treatment as a reset: the memory contents just jumped, so conditions that were half-way done are void
     OnSystemReset();
+}
+
+std::vector<RetroAchievementsService::AchievementInfo> RetroAchievementsService::GetAchievements() const {
+    std::lock_guard lock{m_listMutex};
+    return m_achievements;
+}
+
+ImTextureID RetroAchievementsService::GetImage(const std::string &url) {
+    return m_images.Get(m_context.serviceLocator.GetRequired<GraphicsService>(), url);
+}
+
+void RetroAchievementsService::RefreshAchievementList() {
+    std::vector<AchievementInfo> list;
+    {
+        std::lock_guard frameLock{m_frameMutex};
+        if (m_client == nullptr || !m_gameActive) {
+            return;
+        }
+        rc_client_achievement_list_t *raList = rc_client_create_achievement_list(
+            m_client, RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE, RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE);
+        if (raList == nullptr) {
+            return;
+        }
+        for (uint32_t b = 0; b < raList->num_buckets; ++b) {
+            const rc_client_achievement_bucket_t &bucket = raList->buckets[b];
+            for (uint32_t i = 0; i < bucket.num_achievements; ++i) {
+                const rc_client_achievement_t *a = bucket.achievements[i];
+                AchievementInfo info;
+                info.id = a->id;
+                info.title = a->title ? a->title : "";
+                info.description = a->description ? a->description : "";
+                info.points = a->points;
+                info.unlocked = a->unlocked != 0 || a->state == RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED;
+                const char *url = info.unlocked ? a->badge_url : a->badge_locked_url;
+                info.iconUrl = url ? url : "";
+                list.push_back(std::move(info));
+            }
+        }
+        rc_client_destroy_achievement_list(raList);
+    }
+
+    std::lock_guard lock{m_listMutex};
+    m_achievements = std::move(list);
+}
+
+void RetroAchievementsService::DrawOverlay(const ImGuiViewport *viewport) {
+    using namespace std::chrono_literals;
+    constexpr auto kDisplayDuration = 6s;
+    constexpr auto kFadeDuration = 1s;
+    constexpr size_t kMaxToasts = 3;
+
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<Toast> toasts;
+    {
+        std::lock_guard lock{m_toastMutex};
+        while (!m_toasts.empty() && now >= m_toasts.front().start + kDisplayDuration + kFadeDuration) {
+            m_toasts.pop_front();
+        }
+        const size_t first = m_toasts.size() > kMaxToasts ? m_toasts.size() - kMaxToasts : 0;
+        toasts.assign(m_toasts.begin() + first, m_toasts.end());
+    }
+    if (toasts.empty()) {
+        return;
+    }
+
+    const YmirImGuiData *imguiData = GetYmirImGuiData();
+    const float scale = imguiData->displayScale;
+    const float iconSize = 64.0f * scale;
+    const float pad = 10.0f * scale;
+    const float width = 380.0f * scale;
+    const float textWidth = width - iconSize - pad * 3.0f;
+    const float titleSize = imguiData->fontSizes.large * scale;
+    const float descSize = imguiData->fontSizes.small * scale;
+
+    auto *drawList = ImGui::GetForegroundDrawList();
+    const float left = viewport->WorkPos.x + viewport->WorkSize.x - width - pad;
+    float bottom = viewport->WorkPos.y + viewport->WorkSize.y - pad;
+
+    // Newest notification at the bottom
+    for (auto it = toasts.rbegin(); it != toasts.rend(); ++it) {
+        const Toast &toast = *it;
+
+        float alpha = 1.0f;
+        if (now >= toast.start + kDisplayDuration) {
+            const float elapsed = std::chrono::duration<float>(now - toast.start - kDisplayDuration).count();
+            alpha = 1.0f - elapsed / std::chrono::duration<float>(kFadeDuration).count();
+        }
+        alpha = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+
+        const std::string title = toast.title + "  (" + std::to_string(toast.points) + " pts)";
+        const ImVec2 titleExtent =
+            imguiData->fonts.sansSerif.bold->CalcTextSizeA(titleSize, FLT_MAX, textWidth, title.c_str());
+        const ImVec2 descExtent =
+            imguiData->fonts.sansSerif.regular->CalcTextSizeA(descSize, FLT_MAX, textWidth, toast.description.c_str());
+        const float contentHeight = titleExtent.y + 4.0f * scale + descExtent.y;
+        const float height = (contentHeight > iconSize ? contentHeight : iconSize) + pad * 2.0f;
+
+        const ImVec2 rectMin(left, bottom - height);
+        const ImVec2 rectMax(left + width, bottom);
+        drawList->AddRectFilled(rectMin, rectMax, ImGui::GetColorU32(ImVec4(0.06f, 0.06f, 0.09f, 0.88f * alpha)),
+                                8.0f * scale);
+        drawList->AddRect(rectMin, rectMax, ImGui::GetColorU32(ImVec4(0.96f, 0.62f, 0.04f, 0.9f * alpha)), 8.0f * scale,
+                          0, 1.5f * scale);
+
+        const ImVec2 iconMin(rectMin.x + pad, rectMin.y + pad);
+        const ImVec2 iconMax(iconMin.x + iconSize, iconMin.y + iconSize);
+        if (const ImTextureID texture = GetImage(toast.iconUrl); texture != 0) {
+            drawList->AddImageRounded(texture, iconMin, iconMax, ImVec2(0, 0), ImVec2(1, 1),
+                                      ImGui::GetColorU32(ImVec4(1, 1, 1, alpha)), 6.0f * scale);
+        } else {
+            drawList->AddRectFilled(iconMin, iconMax, ImGui::GetColorU32(ImVec4(0.3f, 0.3f, 0.35f, 0.6f * alpha)),
+                                    6.0f * scale);
+        }
+
+        const float textX = iconMax.x + pad;
+        drawList->AddText(imguiData->fonts.sansSerif.bold, titleSize, ImVec2(textX, rectMin.y + pad),
+                          ImGui::GetColorU32(ImVec4(1.0f, 0.85f, 0.35f, alpha)), title.c_str(), nullptr, textWidth);
+        drawList->AddText(imguiData->fonts.sansSerif.regular, descSize,
+                          ImVec2(textX, rectMin.y + pad + titleExtent.y + 4.0f * scale),
+                          ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, alpha)), toast.description.c_str(), nullptr,
+                          textWidth);
+
+        bottom = rectMin.y - pad * 0.5f;
+    }
 }
 
 void RetroAchievementsService::RefreshSummary() {
@@ -409,6 +596,10 @@ void RetroAchievementsService::UnloadGame() {
     }
     m_gamePath.clear();
     m_gamePathUtf8.clear();
+    {
+        std::lock_guard listLock{m_listMutex};
+        m_achievements.clear();
+    }
 
     std::lock_guard lock{m_stateMutex};
     m_status.gameState = GameState::None;
@@ -541,6 +732,7 @@ void RetroAchievementsService::OnGameLoaded(int result, const char *errorMessage
         self->m_status.totalPoints = summary.points_core;
         self->m_status.gameMessage.clear();
         self->m_gameActive = true;
+        self->m_listDirty = true;
         return;
     }
 
@@ -567,11 +759,23 @@ void RetroAchievementsService::OnEvent(const rc_client_event_t *event, rc_client
     switch (event->type) {
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
         if (event->achievement != nullptr) {
+            {
+                // The achievement is only valid during this callback, so everything is copied
+                Toast toast;
+                toast.title = event->achievement->title ? event->achievement->title : "";
+                toast.description = event->achievement->description ? event->achievement->description : "";
+                toast.points = event->achievement->points;
+                toast.iconUrl = event->achievement->badge_url ? event->achievement->badge_url : "";
+                toast.start = std::chrono::steady_clock::now();
+                std::lock_guard lock{self->m_toastMutex};
+                self->m_toasts.push_back(std::move(toast));
+            }
             self->m_context.DisplayMessage(fmt::format("Achievement unlocked: {} ({} points)",
                                                        event->achievement->title ? event->achievement->title : "?",
                                                        event->achievement->points));
         }
         self->m_summaryDirty = true;
+        self->m_listDirty = true;
         break;
     case RC_CLIENT_EVENT_GAME_COMPLETED: {
         const rc_client_game_t *game = rc_client_get_game_info(client);

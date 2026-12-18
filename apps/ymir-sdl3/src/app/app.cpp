@@ -2801,6 +2801,7 @@ void App::RunEmulator() {
                     ImGui::MenuItem("Show message history",
                                     input::ToShortcut(inputContext, actions::general::ShowMessageHistory).c_str(),
                                     &m_windowManagerService.MessageHistoryWindow().Open);
+                    ImGui::MenuItem("Show achievements", nullptr, &m_windowManagerService.AchievementsWindow().Open);
                     ImGui::Separator();
 #if Ymir_ENABLE_IMGUI_DEMO
                     ImGui::MenuItem("ImGui demo window", nullptr, &showImGuiDemoWindow);
@@ -3247,6 +3248,9 @@ void App::RunEmulator() {
                     messageY += textSize.y + padding.y * 2.0f;
                 }
             }
+
+            // Draw achievement unlock notifications
+            m_retroAchievementsService.DrawOverlay(viewport);
         }
         ImGui::End();
 

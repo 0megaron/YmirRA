@@ -89,6 +89,9 @@ add_executable(ymir-sdl3
     src/app/services/input_service.hpp
     src/app/services/persistence_service.cpp
     src/app/services/persistence_service.hpp
+    src/app/services/retroachievements_hash.hpp
+    src/app/services/retroachievements_images.cpp
+    src/app/services/retroachievements_images.hpp
     src/app/services/retroachievements_service.cpp
     src/app/services/retroachievements_service.hpp
     src/app/services/window_manager_service.cpp
@@ -300,6 +303,8 @@ add_executable(ymir-sdl3
     src/app/ui/windows/about_window.hpp
     src/app/ui/windows/backup_ram_manager_window.cpp
     src/app/ui/windows/backup_ram_manager_window.hpp
+    src/app/ui/windows/achievements_window.cpp
+    src/app/ui/windows/achievements_window.hpp
     src/app/ui/windows/message_history_window.cpp
     src/app/ui/windows/message_history_window.hpp
     src/app/ui/windows/peripheral_config_window.cpp

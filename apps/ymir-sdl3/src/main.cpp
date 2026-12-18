@@ -1,4 +1,5 @@
 #include "app/app.hpp"
+#include "app/services/retroachievements_hash.hpp"
 
 #include <util/os_exception_handler.hpp>
 #include <ymir/util/thread_name.hpp>
@@ -10,6 +11,7 @@
     #include <objc/message.h>
 #endif
 
+#include <iostream>
 #include <memory>
 
 int main(int argc, char **argv) {
@@ -20,6 +22,7 @@ int main(int argc, char **argv) {
 
     bool showHelp = false;
     bool enableAllExceptions = false;
+    bool raHashStdin = false;
 
     app::CommandLineOptions progOpts{};
     cxxopts::Options options("Ymir", "Ymir - Sega Saturn emulator");
@@ -38,6 +41,9 @@ int main(int argc, char **argv) {
                           cxxopts::value(progOpts.enableDebugTracing)->default_value("false"));
     options.add_options()("E,exceptions", "Capture all unhandled exceptions",
                           cxxopts::value(enableAllExceptions)->default_value("false"));
+    options.add_options()("ra-hash-stdin",
+                          "Read disc image paths from stdin (one per line), print their RetroAchievements hashes and exit",
+                          cxxopts::value(raHashStdin)->default_value("false"));
     options.parse_positional({"disc"});
     options.positional_help("path to disc image");
     options.show_positional_help();
@@ -49,6 +55,10 @@ int main(int argc, char **argv) {
         if (showHelp) {
             fmt::println("{}", options.help());
             return 0;
+        }
+
+        if (raHashStdin) {
+            return app::services::RunHashTool(std::cin, std::cout);
         }
 
         util::RegisterExceptionHandler(enableAllExceptions);
