@@ -770,9 +770,7 @@ void RetroAchievementsService::OnEvent(const rc_client_event_t *event, rc_client
                 std::lock_guard lock{self->m_toastMutex};
                 self->m_toasts.push_back(std::move(toast));
             }
-            self->m_context.DisplayMessage(fmt::format("Achievement unlocked: {} ({} points)",
-                                                       event->achievement->title ? event->achievement->title : "?",
-                                                       event->achievement->points));
+            // The notification with the badge is drawn by DrawOverlay(), so no text message is needed here
         }
         self->m_summaryDirty = true;
         self->m_listDirty = true;
