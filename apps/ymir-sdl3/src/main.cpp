@@ -1,4 +1,5 @@
 #include "app/app.hpp"
+#include "app/services/cli_tools.hpp"
 #include "app/services/retroachievements_hash.hpp"
 
 #include <util/os_exception_handler.hpp>
@@ -23,6 +24,9 @@ int main(int argc, char **argv) {
     bool showHelp = false;
     bool enableAllExceptions = false;
     bool raHashStdin = false;
+    bool discInfoStdin = false;
+    bool bupOverwrite = false;
+    std::string bupList, bupDelete, bupCopy, bupFile, bupDest;
 
     app::CommandLineOptions progOpts{};
     cxxopts::Options options("Ymir", "Ymir - Sega Saturn emulator");
@@ -44,6 +48,19 @@ int main(int argc, char **argv) {
     options.add_options()("ra-hash-stdin",
                           "Read disc image paths from stdin (one per line), print their RetroAchievements hashes and exit",
                           cxxopts::value(raHashStdin)->default_value("false"));
+    options.add_options()("disc-info-stdin",
+                          "Read disc image paths from stdin (one per line), print their hashes, serial and title and exit",
+                          cxxopts::value(discInfoStdin)->default_value("false"));
+    options.add_options()("bup-list", "List the files of a Backup RAM image and exit", cxxopts::value(bupList));
+    options.add_options()("bup-delete", "Delete the file given by --bup-file from a Backup RAM image and exit",
+                          cxxopts::value(bupDelete));
+    options.add_options()("bup-copy", "Copy the file given by --bup-file from this Backup RAM image to --bup-dest",
+                          cxxopts::value(bupCopy));
+    options.add_options()("bup-file", "Name of the backup file used by --bup-delete and --bup-copy",
+                          cxxopts::value(bupFile));
+    options.add_options()("bup-dest", "Destination Backup RAM image for --bup-copy", cxxopts::value(bupDest));
+    options.add_options()("bup-overwrite", "Overwrite the file in the destination if it exists (--bup-copy)",
+                          cxxopts::value(bupOverwrite)->default_value("false"));
     options.parse_positional({"disc"});
     options.positional_help("path to disc image");
     options.show_positional_help();
@@ -59,6 +76,26 @@ int main(int argc, char **argv) {
 
         if (raHashStdin) {
             return app::services::RunHashTool(std::cin, std::cout);
+        }
+        if (discInfoStdin) {
+            return app::tools::RunDiscInfoTool(std::cin, std::cout);
+        }
+        if (!bupList.empty()) {
+            return app::tools::BackupList(bupList, std::cout, std::cerr);
+        }
+        if (!bupDelete.empty()) {
+            if (bupFile.empty()) {
+                std::cerr << "error: falta --bup-file\n";
+                return 1;
+            }
+            return app::tools::BackupDelete(bupDelete, bupFile, std::cout, std::cerr);
+        }
+        if (!bupCopy.empty()) {
+            if (bupFile.empty() || bupDest.empty()) {
+                std::cerr << "error: faltan --bup-file y/o --bup-dest\n";
+                return 1;
+            }
+            return app::tools::BackupCopy(bupCopy, bupFile, bupDest, bupOverwrite, std::cout, std::cerr);
         }
 
         util::RegisterExceptionHandler(enableAllExceptions);

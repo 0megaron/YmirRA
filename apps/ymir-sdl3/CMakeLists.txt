@@ -89,6 +89,8 @@ add_executable(ymir-sdl3
     src/app/services/input_service.hpp
     src/app/services/persistence_service.cpp
     src/app/services/persistence_service.hpp
+    src/app/services/cli_tools.cpp
+    src/app/services/cli_tools.hpp
     src/app/services/retroachievements_hash.hpp
     src/app/services/retroachievements_images.cpp
     src/app/services/retroachievements_images.hpp
